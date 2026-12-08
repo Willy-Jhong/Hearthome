@@ -6,7 +6,7 @@
 <title>心巢房屋 報修系統</title>
 <script>
 /* ===== 自動換新版（獨立一段，其他程式出錯也要能跑） ===== */
-const APP_VERSION = "6";
+const APP_VERSION = "7";
 const IS_LOCAL = location.protocol === "file:" || location.protocol === "data:";
 /* 抓不到 config.json 算空的 */
 async function fetchConfig() {
@@ -171,6 +171,7 @@ const PHOTO_KIND = "photo";      /* 照片一張一筆 */
 const PHOTO_LIMIT = 18000;       /* 資料庫每筆約 2 萬字上限 */
 const TEST_DAYS = 7;
 const DEFAULT_FEE = 500;
+const MAX_MB = 20;                /* 每張原始照片上限 */
 const MAX_PHOTOS = 10;            /* 每個欄位最多幾張 */
 /* ================== */
 
@@ -243,7 +244,7 @@ async function savePhoto(file, reporter) {
 /* 工單只記照片編號；有還沒下載過的才去抓，一次 200 張往前找 */
 const photoList = v => [].concat(v || []);
 async function loadPhotos() {
-  const missing = () => rows.some(r => ["photo", "before", "after"].some(k =>
+  const missing = () => rows.some(r => ["photo", "quotePhotos", "before", "after"].some(k =>
     photoList(r.data && r.data[k]).some(v => !String(v).startsWith("data:") && !photos[v])));
   if (!missing()) return;
   try {
@@ -306,11 +307,11 @@ const picks = {};
 const picker = (id, title) => { picks[id] = []; return `<div class="pick"><div class="title">${title}</div><div class="two">
   <label>📷 拍照<input id="${id}Cam" data-pick="${id}" type="file" accept="image/*" capture="environment"></label>
   <label>🖼️ 從相簿選<input id="${id}" data-pick="${id}" type="file" accept="image/*" multiple></label>
-  </div><div class="meta" id="${id}Count">可以連續拍、選多張（最多 ${MAX_PHOTOS} 張）</div><div class="thumbs" id="${id}Thumbs"></div></div>`; };
+  </div><div class="meta" id="${id}Count">可以連續拍、選多張（最多 ${MAX_PHOTOS} 張，每張 ${MAX_MB}MB 內）</div><div class="thumbs" id="${id}Thumbs"></div></div>`; };
 const picked = id => (picks[id] || []).map(p => p.file);
 function drawPicks(id) {
   $(id + "Thumbs").innerHTML = picks[id].map((p, i) => `<div><img src="${p.url}" alt="已選的照片"><button type="button" data-remove="${id}" data-index="${i}" aria-label="移除">✕</button></div>`).join("");
-  $(id + "Count").textContent = picks[id].length ? "已選 " + picks[id].length + " 張，可以繼續拍或選" : "可以連續拍、選多張（最多 " + MAX_PHOTOS + " 張）";
+  $(id + "Count").textContent = picks[id].length ? "已選 " + picks[id].length + " 張，可以繼續拍或選" : "可以連續拍、選多張（最多 " + MAX_PHOTOS + " 張，每張 " + MAX_MB + "MB 內）";
 }
 function clearPick(id) {
   picks[id].forEach(p => URL.revokeObjectURL(p.url));
@@ -320,10 +321,12 @@ function clearPick(id) {
 function addPick(event) {
   const input = event.target, id = input.dataset && input.dataset.pick;
   if (!id) return;
-  const files = [...input.files];
+  const all = [...input.files];
   input.value = "";
+  const files = all.filter(f => f.size <= MAX_MB * 1024 * 1024);
   const room = MAX_PHOTOS - picks[id].length;
-  if (files.length > room) toast("每一格最多 " + MAX_PHOTOS + " 張");
+  if (files.length < all.length) toast("有 " + (all.length - files.length) + " 張超過 " + MAX_MB + "MB，沒有加入");
+  else if (files.length > room) toast("每一格最多 " + MAX_PHOTOS + " 張");
   files.slice(0, room).forEach(file => picks[id].push({ file, url: URL.createObjectURL(file) }));
   drawPicks(id);
 }
@@ -378,7 +381,7 @@ function card(r) {
     const n = testDay(d);
     next = n >= TEST_DAYS ? "已滿 " + TEST_DAYS + " 天，請租客回報狀況" : "租客測試中：第 " + (n + 1) + " 天／共 " + TEST_DAYS + " 天";
   }
-  const photos = photo(d.photo, "故障") + photo(d.before, "維修前") + photo(d.after, "維修後");
+  const photos = photo(d.photo, "故障") + photo(d.quotePhotos, "現場") + photo(d.before, "維修前") + photo(d.after, "維修後");
   return `<article class="card">
     <div class="row"><span class="name">${esc(d.room)}・${esc(d.category)}</span><span class="tag ${step.color}">${esc(r.status)}</span></div>
     <div class="note">${esc(d.desc)}</div>
@@ -497,10 +500,12 @@ async function listClick(event) {
   if (act === "quote") {
     openSheet("現場報價", `<label>維修項目<input id="sItems" maxlength="100" required></label>
       <label>維修金額（元）<input id="sQuote" type="number" min="0" step="1" inputmode="numeric" required></label>
-      <label>房東不修時的車馬費（元）<input id="sFee" type="number" min="0" step="1" inputmode="numeric" required value="${DEFAULT_FEE}"></label>`, async () => {
+      <label>房東不修時的車馬費（元）<input id="sFee" type="number" min="0" step="1" inputmode="numeric" required value="${DEFAULT_FEE}"></label>` + picker("sSite", "現場照片（可不附）"), async () => {
       const items = $("sItems").value.trim(), quote = num($("sQuote").value), fee = num($("sFee").value);
       if (!items) throw new Error("請填維修項目");
-      await advance(id, was, "待房東決定", { items, quote, fee }, "現場報價 " + quote + " 元，車馬費 " + fee + " 元");
+      const patch = { items, quote, fee }, files = picked("sSite");
+      if (files.length) patch.quotePhotos = await savePhotos(files, r.data.worker || r.reporter);
+      await advance(id, was, "待房東決定", patch, "現場報價 " + quote + " 元，車馬費 " + fee + " 元");
     });
     return;
   }
