@@ -6,7 +6,7 @@
 <title>心巢房屋 報修系統</title>
 <script>
 /* ===== 自動換新版（獨立一段，其他程式出錯也要能跑） ===== */
-const APP_VERSION = "4";
+const APP_VERSION = "5";
 const IS_LOCAL = location.protocol === "file:" || location.protocol === "data:";
 /* 抓不到 config.json 算空的 */
 async function fetchConfig() {
@@ -98,6 +98,12 @@ const CONFIG_AT_OPEN = fetchConfig();
   #qrUrl { font-size: 13px; word-break: break-all; color: #566073; }
   #bigImg { max-width: 100%; max-height: 90vh; }
   #toast { position: fixed; left: 16px; right: 16px; bottom: 90px; background: #17202e; color: #fff; padding: 14px; border-radius: 12px; text-align: center; z-index: 10; }
+  .pick { margin-bottom: 14px; text-align: left; }
+  .pick .title { font-weight: 700; }
+  .pick .two { display: flex; gap: 8px; margin-top: 6px; }
+  .pick .two label { flex: 1; margin: 0; padding: 14px 4px; background: #e6e9f0; border-radius: 10px; text-align: center; cursor: pointer; }
+  .pick input { display: none; }
+  .pick img { display: block; max-width: 100%; max-height: 140px; margin-top: 8px; border-radius: 8px; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -121,7 +127,7 @@ const CONFIG_AT_OPEN = fetchConfig();
         <label>房號／地點（請用虛構的）<input id="fRoom" maxlength="30" placeholder="例如 A 棟 301" required></label>
         <label>類別<select id="fCat"><option>水電</option><option>冷氣</option><option>熱水器</option><option>門窗鎖具</option><option>漏水</option><option>家電家具</option><option>其他</option></select></label>
         <label>哪裡壞了<textarea id="fDesc" rows="4" maxlength="500" required></textarea></label>
-        <label>故障照片（可不附）<input id="fPhoto" type="file" accept="image/*"></label>
+        <div id="fPhotoBox"></div>
         <button class="primary" id="send">送出報修</button>
         <div class="meta" id="where"></div>
       </form>
@@ -285,6 +291,26 @@ function shrink(file) {
   });
 }
 
+/* 拍照（直接開相機）和從相簿選，二選一 */
+const picker = (id, title) => `<div class="pick"><div class="title">${title}</div><div class="two">
+  <label>📷 拍照<input id="${id}Cam" data-pick="${id}" type="file" accept="image/*" capture="environment"></label>
+  <label>🖼️ 從相簿選<input id="${id}" data-pick="${id}" type="file" accept="image/*"></label>
+  </div><img id="${id}Preview" alt="已選的照片" hidden></div>`;
+const picked = id => $(id + "Cam").files[0] || $(id).files[0];
+function clearPick(id) {
+  $(id).value = ""; $(id + "Cam").value = "";
+  $(id + "Preview").hidden = true;
+}
+function showPick(event) {
+  const input = event.target, id = input.dataset && input.dataset.pick;
+  if (!id || !input.files[0]) return;
+  $(input.id === id ? id + "Cam" : id).value = "";
+  const img = $(id + "Preview");
+  if (img.src) URL.revokeObjectURL(img.src);
+  img.src = URL.createObjectURL(input.files[0]);
+  img.hidden = false;
+}
+
 async function load() {
   try {
     rows = await readRows();
@@ -379,12 +405,12 @@ async function submit(event) {
   $("send").disabled = true;
   try {
     const data = { room, desc, category: $("fCat").value, log: [{ at: new Date().toISOString(), text: reporter + " 送出報修" }] };
-    const file = $("fPhoto").files[0];
+    const file = picked("fPhoto");
     if (file) data.photo = await savePhoto(file, reporter);
     await addRow(data, "待接單", reporter);
     remember("repair:name", reporter);
     remember("repair:room", room);
-    $("fDesc").value = ""; $("fPhoto").value = "";
+    $("fDesc").value = ""; clearPick("fPhoto");
     toast(config ? "已送出，存進雲端資料庫" : "已存在這支手機（還沒接雲端）");
     await load();
     goView("list");
@@ -443,9 +469,8 @@ async function listClick(event) {
     return;
   }
   if (act === "repair") {
-    openSheet("維修前後照", `<label>維修前照片<input id="sBefore" type="file" accept="image/*" required></label>
-      <label>維修後照片<input id="sAfter" type="file" accept="image/*" required></label>`, async () => {
-      const a = $("sBefore").files[0], b = $("sAfter").files[0];
+    openSheet("維修前後照", picker("sBefore", "維修前照片") + picker("sAfter", "維修後照片"), async () => {
+      const a = picked("sBefore"), b = picked("sAfter");
       if (!a || !b) throw new Error("前、後照片都要附");
       const before = await savePhoto(a, r.data.worker || r.reporter), after = await savePhoto(b, r.data.worker || r.reporter);
       await advance(id, was, "待回報租客", { before, after }, "維修完成，已上傳前後照");
@@ -529,6 +554,8 @@ async function start() {
     if (await run(sheetSubmit, "已儲存")) $("sheet").hidden = true;
     $("sheetOk").disabled = false;
   };
+  $("fPhotoBox").innerHTML = picker("fPhoto", "故障照片（可不附）");
+  document.addEventListener("change", showPick);
   $("open").onclick = listClick;
   $("done").onclick = listClick;
   $("fName").value = recall("repair:name");
@@ -553,3 +580,5 @@ start();
 </script>
 </body>
 </html>
+
+  
