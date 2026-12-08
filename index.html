@@ -6,7 +6,7 @@
 <title>心巢房屋 報修系統</title>
 <script>
 /* ===== 自動換新版（獨立一段，其他程式出錯也要能跑） ===== */
-const APP_VERSION = "7";
+const APP_VERSION = "8";
 const IS_LOCAL = location.protocol === "file:" || location.protocol === "data:";
 /* 抓不到 config.json 算空的 */
 async function fetchConfig() {
@@ -77,6 +77,11 @@ const CONFIG_AT_OPEN = fetchConfig();
   .photos { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
   .photos figure { margin: 0; width: calc((100% - 16px) / 3); text-align: center; font-size: 13px; color: #566073; }
   .photos img { width: 100%; height: 90px; object-fit: cover; border-radius: 8px; display: block; cursor: pointer; }
+  .compare { display: flex; gap: 8px; margin-top: 10px; }
+  .compare > div { flex: 1; min-width: 0; text-align: center; font-size: 13px; color: #566073; }
+  .compare b { display: block; font-size: 16px; color: #17202e; margin-bottom: 4px; }
+  .compare figure { margin: 0 0 8px; }
+  .compare img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; border-radius: 8px; cursor: pointer; }
   .actions { display: flex; gap: 8px; margin-top: 12px; }
   .actions button { flex: 1; padding: 12px 4px; }
   .actions .main { background: #14295c; color: #fff; font-weight: 700; }
@@ -381,13 +386,15 @@ function card(r) {
     const n = testDay(d);
     next = n >= TEST_DAYS ? "已滿 " + TEST_DAYS + " 天，請租客回報狀況" : "租客測試中：第 " + (n + 1) + " 天／共 " + TEST_DAYS + " 天";
   }
-  const photos = photo(d.photo, "故障") + photo(d.quotePhotos, "現場") + photo(d.before, "維修前") + photo(d.after, "維修後");
+  const photos = photo(d.photo, "故障") + photo(d.quotePhotos, "現場");
+  const before = photo(d.before, "維修前"), after = photo(d.after, "維修後");
+  const compare = before || after ? `<div class="compare"><div><b>維修前</b>${before}</div><div><b>維修後</b>${after}</div></div>` : "";
   return `<article class="card">
     <div class="row"><span class="name">${esc(d.room)}・${esc(d.category)}</span><span class="tag ${step.color}">${esc(r.status)}</span></div>
     <div class="note">${esc(d.desc)}</div>
     <div class="meta">${esc(r.reporter)}・${stamp(r.created_at)} 報修</div>
     ${lines.map(t => `<div class="meta">${esc(t)}</div>`).join("")}
-    ${photos ? `<div class="photos">${photos}</div>` : ""}
+    ${photos ? `<div class="photos">${photos}</div>` : ""}${compare}
     ${next ? `<div class="next">${esc(next)}</div>` : ""}
     ${step.acts.length ? `<div class="actions" data-id="${esc(r.id)}">${step.acts.map(a => `<button data-act="${a[0]}" class="${a[2]}">${a[1]}</button>`).join("")}</div>` : ""}
     ${(d.log || []).length ? `<details data-log="${esc(r.id)}"><summary>處理歷程</summary>${d.log.map(l => `<div>${stamp(l.at)}　${esc(l.text)}</div>`).join("")}</details>` : ""}
