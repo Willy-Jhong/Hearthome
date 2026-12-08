@@ -6,7 +6,7 @@
 <title>心巢房屋 報修系統</title>
 <script>
 /* ===== 自動換新版（獨立一段，其他程式出錯也要能跑） ===== */
-const APP_VERSION = "8";
+const APP_VERSION = "9";
 const IS_LOCAL = location.protocol === "file:" || location.protocol === "data:";
 /* 抓不到 config.json 算空的 */
 async function fetchConfig() {
@@ -112,6 +112,11 @@ const CONFIG_AT_OPEN = fetchConfig();
   .thumbs div { position: relative; }
   .thumbs img { display: block; width: 80px; height: 80px; object-fit: cover; border-radius: 8px; }
   .thumbs button { position: absolute; top: 2px; right: 2px; width: 28px; height: 28px; padding: 0; border-radius: 99px; background: #17202e; color: #fff; }
+  .line { width: 100%; margin-top: 10px; padding: 11px; background: #06c755; color: #fff; font-weight: 700; }
+  .card.focus { outline: 3px solid #14295c; }
+  #notify { position: fixed; left: 12px; right: 12px; bottom: 76px; max-width: 496px; margin: 0 auto; background: #fff; border-radius: 14px; box-shadow: 0 4px 20px rgba(0,0,0,.3); padding: 10px; display: flex; gap: 8px; z-index: 4; }
+  #notify .line { margin: 0; flex: 1; }
+  #notify button:last-child { padding: 0 16px; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -164,6 +169,7 @@ const CONFIG_AT_OPEN = fetchConfig();
     <button class="primary" id="qrClose">關閉</button>
   </div>
 </div>
+<div id="notify" hidden><button class="line" id="notifyGo"></button><button id="notifyClose" aria-label="關閉">✕</button></div>
 <div id="toast" hidden></div>
 
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js" async></script>
@@ -201,6 +207,43 @@ const STEPS = {
   "測試中":     { color: "yellow", next: "租客測試中，請回報狀況", acts: [["good", "租客：使用正常", "main"], ["bad", "租客：還有問題", "danger"]] },
   "已結案":     { color: "green",  next: "", acts: [] }
 };
+
+/* 角色連結：網址帶 ?role= 就只顯示那個角色的按鈕（沒有登入，只防誤按） */
+const ROLES = {
+  tenant:   { name: "租客", acts: ["good", "bad", "delete"] },
+  worker:   { name: "師傅", acts: ["take", "quote", "repair", "report"] },
+  landlord: { name: "房東", acts: ["yes", "no", "paid"] }
+};
+const NEXT_ROLE = { "待接單": "worker", "待報價": "worker", "待房東決定": "landlord", "待付車馬費": "landlord", "待維修": "worker", "待回報租客": "worker", "測試中": "tenant" };
+const params = new URLSearchParams(location.search);
+let role = ROLES[params.get("role")] ? params.get("role") : "";
+const focusId = params.get("id") || "";
+let lastId = "", notifyId = "";
+
+/* 傳到 LINE：帶出工單摘要和下一位的連結，由使用者選聊天室送出 */
+function shareText(r) {
+  const d = r.data, who = NEXT_ROLE[r.status];
+  const url = location.href.split(/[?#]/)[0] + "?id=" + encodeURIComponent(r.id) + (who ? "&role=" + who : "");
+  const lines = ["【" + COMPANY + " 報修】" + d.room + "・" + d.category, "目前狀態：" + r.status];
+  if (who) lines.push("請" + ROLES[who].name + "處理：" + (STEPS[r.status].next || ""));
+  else if (d.outcome) lines.push(d.outcome);
+  if (d.quote !== undefined) lines.push("維修報價 " + num(d.quote) + " 元／車馬費 " + num(d.fee) + " 元");
+  if (!IS_LOCAL) lines.push(url);
+  return lines.join("\n");
+}
+const shareUrl = r => "https://line.me/R/share?text=" + encodeURIComponent(shareText(r));
+function sendLine(id) {
+  const r = rows.find(x => String(x.id) === String(id));
+  if (r) location.href = shareUrl(r);
+}
+function offerLine(id) {
+  const r = rows.find(x => String(x.id) === String(id));
+  if (!r || r.status === "已刪除") return;
+  const who = NEXT_ROLE[r.status];
+  notifyId = id;
+  $("notifyGo").textContent = who ? "傳到 LINE 通知" + ROLES[who].name : "傳到 LINE 回報結案";
+  $("notify").hidden = false;
+}
 
 function localRows() {
   if (memory) return memory;
@@ -280,6 +323,7 @@ async function advance(id, expected, status, patch, log) {
   const data = Object.assign({}, r.data, patch);
   data.log = (r.data.log || []).concat({ at: new Date().toISOString(), text: log });
   await changeRow(r.id, { data, status });
+  lastId = status === "已刪除" ? "" : String(r.id);
 }
 
 /* 照片縮小後存成文字，跟資料放在一起 */
@@ -377,6 +421,7 @@ const photo = (values, label) => {
 
 function card(r) {
   const d = r.data, step = STEPS[r.status] || { color: "", next: "", acts: [] };
+  const acts = role ? step.acts.filter(a => ROLES[role].acts.includes(a[0])) : step.acts;
   const lines = [];
   if (d.worker) lines.push("師傅：" + d.worker);
   if (d.quote !== undefined) lines.push("維修報價 " + num(d.quote) + " 元（" + (d.items || "") + "）／車馬費 " + num(d.fee) + " 元");
@@ -389,20 +434,23 @@ function card(r) {
   const photos = photo(d.photo, "故障") + photo(d.quotePhotos, "現場");
   const before = photo(d.before, "維修前"), after = photo(d.after, "維修後");
   const compare = before || after ? `<div class="compare"><div><b>維修前</b>${before}</div><div><b>維修後</b>${after}</div></div>` : "";
-  return `<article class="card">
+  return `<article class="card${String(r.id) === focusId ? " focus" : ""}">
     <div class="row"><span class="name">${esc(d.room)}・${esc(d.category)}</span><span class="tag ${step.color}">${esc(r.status)}</span></div>
     <div class="note">${esc(d.desc)}</div>
     <div class="meta">${esc(r.reporter)}・${stamp(r.created_at)} 報修</div>
     ${lines.map(t => `<div class="meta">${esc(t)}</div>`).join("")}
     ${photos ? `<div class="photos">${photos}</div>` : ""}${compare}
     ${next ? `<div class="next">${esc(next)}</div>` : ""}
-    ${step.acts.length ? `<div class="actions" data-id="${esc(r.id)}">${step.acts.map(a => `<button data-act="${a[0]}" class="${a[2]}">${a[1]}</button>`).join("")}</div>` : ""}
+    ${acts.length ? `<div class="actions" data-id="${esc(r.id)}">${acts.map(a => `<button data-act="${a[0]}" class="${a[2]}">${a[1]}</button>`).join("")}</div>` : ""}
+    <button class="line" data-line="${esc(r.id)}">傳到 LINE</button>
     ${(d.log || []).length ? `<details data-log="${esc(r.id)}"><summary>處理歷程</summary>${d.log.map(l => `<div>${stamp(l.at)}　${esc(l.text)}</div>`).join("")}</details>` : ""}
   </article>`;
 }
 
 function render() {
   const all = rows.filter(r => r.status !== "已刪除" && r.data);
+  /* 從 LINE 連結點進來的那張排最前面 */
+  all.sort((a, b) => (String(b.id) === focusId) - (String(a.id) === focusId));
   const open = all.filter(r => r.status !== "已結案"), done = all.filter(r => r.status === "已結案");
   const count = s => open.filter(r => r.status === s).length;
   $("summary").textContent = open.length ?
@@ -453,13 +501,14 @@ async function submit(event) {
     const data = { room, desc, category: $("fCat").value, log: [{ at: new Date().toISOString(), text: reporter + " 送出報修" }] };
     const files = picked("fPhoto");
     if (files.length) data.photo = await savePhotos(files, reporter);
-    await addRow(data, "待接單", reporter);
+    const newId = await addRow(data, "待接單", reporter);
     remember("repair:name", reporter);
     remember("repair:room", room);
     $("fDesc").value = ""; clearPick("fPhoto");
     toast(config ? "已送出，存進雲端資料庫" : "已存在這支手機（還沒接雲端）");
     await load();
     goView("list");
+    offerLine(newId);
   } catch (e) { toast("送出失敗：" + e.message); }
   $("send").disabled = false;
 }
@@ -475,9 +524,11 @@ function openSheet(title, body, onOk) {
 /* 執行一個動作，成功回傳 true */
 async function run(work, message) {
   try {
+    lastId = "";
     await work();
     toast(message);
     await load();
+    if (lastId) offerLine(lastId);
     return true;
   } catch (e) { toast("沒有儲存：" + e.message); return false; }
 }
@@ -488,6 +539,8 @@ async function listClick(event) {
     $("big").hidden = false;
     return;
   }
+  const line = event.target.closest("button[data-line]");
+  if (line) return sendLine(line.dataset.line);
   const button = event.target.closest("button[data-act]");
   if (!button) return;
   const id = button.parentNode.dataset.id;
@@ -605,6 +658,8 @@ async function start() {
   $("fPhotoBox").innerHTML = picker("fPhoto", "故障照片（可不附）");
   document.addEventListener("change", addPick);
   document.addEventListener("click", removePick);
+  $("notifyGo").onclick = () => sendLine(notifyId);
+  $("notifyClose").onclick = () => $("notify").hidden = true;
   $("open").onclick = listClick;
   $("done").onclick = listClick;
   $("fName").value = recall("repair:name");
@@ -621,8 +676,10 @@ async function start() {
   $("modeBar").textContent = config ? "🔄 已接雲端資料庫，大家的工單 10 秒內同步" :
     IS_LOCAL ? "💻 本機檔案，資料只在這台電腦" : "🌐 未接資料庫，資料只在這台裝置";
   $("where").textContent = config ? "送出後會存進雲端資料庫，大家都看得到。請只填虛構資料。" : "送出後只存在這台裝置，別人看不到。";
+  if (role) $("modeBar").textContent += "｜你是" + ROLES[role].name + "，只顯示" + ROLES[role].name + "的按鈕";
   $("send").disabled = false;
   await load();
+  if (focusId && rows.some(r => String(r.id) === focusId && r.status === "已結案")) goView("done");
   setInterval(load, 10000);
 }
 start();
