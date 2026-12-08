@@ -6,7 +6,7 @@
 <title>心巢房屋 報修系統</title>
 <script>
 /* ===== 自動換新版（獨立一段，其他程式出錯也要能跑） ===== */
-const APP_VERSION = "3";
+const APP_VERSION = "4";
 const IS_LOCAL = location.protocol === "file:" || location.protocol === "data:";
 /* 抓不到 config.json 算空的 */
 async function fetchConfig() {
@@ -158,13 +158,15 @@ const CONFIG_AT_OPEN = fetchConfig();
 const COMPANY = "心巢房屋";
 const BOARD = "hearthome-q7d3";
 const KIND = "repair";
+const PHOTO_KIND = "photo";      /* 照片一張一筆 */
+const PHOTO_LIMIT = 18000;       /* 資料庫每筆約 2 萬字上限 */
 const TEST_DAYS = 7;
 const DEFAULT_FEE = 500;
 /* ================== */
 
 const $ = id => document.getElementById(id);
 const STORE_KEY = "board:" + BOARD;
-let config = null, rows = [], memory = null, shown = "", sheetSubmit = null;
+let config = null, rows = [], memory = null, shown = "", sheetSubmit = null, photos = {};
 
 const pad = n => String(n).padStart(2, "0");
 const clock = d => pad(d.getHours()) + ":" + pad(d.getMinutes());
@@ -205,20 +207,37 @@ async function api(path, options = {}) {
   if (!r.ok) throw new Error("資料庫回應 " + r.status);
   return r;
 }
-async function readRows() {
-  if (!config) return localRows();
-  const r = await api("records?select=*&board=eq." + BOARD + "&kind=eq." + KIND + "&order=created_at.desc&limit=200");
+async function readRows(kind = KIND) {
+  if (!config) return localRows().filter(r => r.kind === kind);
+  const r = await api("records?select=*&board=eq." + BOARD + "&kind=eq." + kind + "&order=created_at.desc&limit=200");
   return r.json();
 }
-async function addRow(data, status, reporter) {
-  const row = { board: BOARD, kind: KIND, data, status, reporter };
+async function addRow(data, status, reporter, kind = KIND) {
+  const row = { board: BOARD, kind, data, status, reporter };
   if (config) {
-    await api("records", { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify(row) });
+    const r = await api("records", { method: "POST", headers: { Prefer: "return=representation" }, body: JSON.stringify(row) });
+    return String((await r.json())[0].id);
   } else {
     const now = new Date().toISOString();
     const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     storeLocal([Object.assign({ id, created_at: now, updated_at: now }, row)].concat(localRows()));
+    return id;
   }
+}
+async function savePhoto(file, reporter) {
+  const img = await shrink(file);
+  const id = await addRow({ img }, "照片", reporter, PHOTO_KIND);
+  photos[id] = img;
+  return id;
+}
+/* 工單只記照片編號；有還沒下載過的才去抓 */
+async function loadPhotos() {
+  const missing = rows.some(r => ["photo", "before", "after"].some(k => {
+    const v = r.data && r.data[k];
+    return v && !String(v).startsWith("data:") && !photos[v];
+  }));
+  if (!missing) return;
+  try { (await readRows(PHOTO_KIND)).forEach(p => photos[p.id] = p.data.img); } catch (e) {}
 }
 async function changeRow(id, changes) {
   const body = Object.assign({}, changes, { updated_at: new Date().toISOString() });
@@ -247,14 +266,19 @@ function shrink(file) {
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
-      const k = Math.min(1, 640 / Math.max(img.width, img.height));
-      const c = document.createElement("canvas");
-      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
-      const g = c.getContext("2d");
-      g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
-      g.drawImage(img, 0, 0, c.width, c.height);
+      let out = "";
+      for (const [size, quality] of [[640, 0.55], [480, 0.5], [400, 0.45], [320, 0.4], [240, 0.35], [160, 0.3]]) {
+        const k = Math.min(1, size / Math.max(img.width, img.height));
+        const c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round(img.width * k)); c.height = Math.max(1, Math.round(img.height * k));
+        const g = c.getContext("2d");
+        g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height);
+        g.drawImage(img, 0, 0, c.width, c.height);
+        out = c.toDataURL("image/jpeg", quality);
+        if (out.length <= PHOTO_LIMIT) break;
+      }
       URL.revokeObjectURL(url);
-      resolve(c.toDataURL("image/jpeg", 0.55));
+      out.length <= PHOTO_LIMIT ? resolve(out) : reject(new Error("照片太大，請換一張"));
     };
     img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("這個檔案不是可用的照片")); };
     img.src = url;
@@ -264,6 +288,7 @@ function shrink(file) {
 async function load() {
   try {
     rows = await readRows();
+    await loadPhotos();
     $("error").hidden = true;
     render();
     $("updated").textContent = "更新 " + clock(new Date()) + "・第 " + APP_VERSION + " 版";
@@ -275,7 +300,10 @@ async function load() {
 }
 
 const testDay = d => Math.floor((Date.now() - new Date(d.reportedAt).getTime()) / 86400000);
-const photo = (src, label) => src && /^data:image\//.test(src) ? `<figure><img src="${esc(src)}" alt="${label}">${label}</figure>` : "";
+const photo = (value, label) => {
+  const src = String(value || "").startsWith("data:") ? value : photos[value];
+  return src && /^data:image\//.test(src) ? `<figure><img src="${esc(src)}" alt="${label}">${label}</figure>` : "";
+};
 
 function card(r) {
   const d = r.data, step = STEPS[r.status] || { color: "", next: "", acts: [] };
@@ -352,7 +380,7 @@ async function submit(event) {
   try {
     const data = { room, desc, category: $("fCat").value, log: [{ at: new Date().toISOString(), text: reporter + " 送出報修" }] };
     const file = $("fPhoto").files[0];
-    if (file) data.photo = await shrink(file);
+    if (file) data.photo = await savePhoto(file, reporter);
     await addRow(data, "待接單", reporter);
     remember("repair:name", reporter);
     remember("repair:room", room);
@@ -419,7 +447,7 @@ async function listClick(event) {
       <label>維修後照片<input id="sAfter" type="file" accept="image/*" required></label>`, async () => {
       const a = $("sBefore").files[0], b = $("sAfter").files[0];
       if (!a || !b) throw new Error("前、後照片都要附");
-      const before = await shrink(a), after = await shrink(b);
+      const before = await savePhoto(a, r.data.worker || r.reporter), after = await savePhoto(b, r.data.worker || r.reporter);
       await advance(id, was, "待回報租客", { before, after }, "維修完成，已上傳前後照");
     });
     return;
